@@ -4,6 +4,9 @@ Internet Download Manager (IDM) 连接数修补器：把原生 **最大 32 连�
 
 > 仅支持 **Internet Download Manager 6.43 build 10**（`IDMan.exe` 文件版本 `6.43.10.3`，大小 6,326,784 字节）。修补前会校验完整 SHA-256，不匹配则拒绝修改。
 
+> [!WARNING]
+> **v1.0.0 仅为实验版本，请勿用于重要下载。** 后续在真实阿里云 OSS 大文件（约 10 GB、HTTPS、高吞吐）下载中复现到：连接数升到数十条后，IDM 仍可能在其它线程清理路径（如 `0x211ab1`、`0x217599`）解引用失效的 `+0x4c` 指针而崩溃。本地限速测试的 256 条完成结果不能代表真实高速网络稳定。遇到崩溃请使用 [原始 IDMan.exe 备份/还原] 并保持原版 `MaxConnectionsNumber=32`。v1.0.0 的“稳定 256”结论已撤回。
+
 ## 下载
 
 前往 [Releases](https://github.com/chengchulian/IdmConnectPatch/releases/latest) 下载 `IdmConnectPatch-v1.0.0-win-x64.zip` 或独立的 `IdmConnectPatch.exe`（.NET 自包含，无需安装运行时）。
