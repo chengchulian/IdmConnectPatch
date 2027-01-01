@@ -52,7 +52,7 @@ internal static class Cli
         Console.WriteLine("用法:");
         Console.WriteLine("  IdmConnectPatch.exe                         启动图形界面");
         Console.WriteLine("  IdmConnectPatch.exe --status                查看当前安装、补丁和档位状态");
-        Console.WriteLine("  IdmConnectPatch.exe --apply [--threads N]   修补已安装 IDM 并设置档位 (32/64/128/256)");
+        Console.WriteLine("  IdmConnectPatch.exe --apply                 一键修补，在 IDM 选项 → 连接中选择连接数");
         Console.WriteLine("  IdmConnectPatch.exe --restore               还原原始 IDMan.exe（并恢复 32 档）");
         Console.WriteLine("  IdmConnectPatch.exe --threads N             只修改注册表档位，需要重启 IDM");
         Console.WriteLine("  IdmConnectPatch.exe --exe file --output out 离线修补指定原版文件到 out，不改系统");
@@ -112,12 +112,9 @@ internal static class Cli
         if (output is not null)
         {
             if (!File.Exists(path)) throw new FileNotFoundException("找不到输入文件", path);
-            string? outDir = Path.GetDirectoryName(Path.GetFullPath(output));
-            if (!string.IsNullOrEmpty(outDir)) Directory.CreateDirectory(outDir);
             InspectAndPrint(path);
-            File.Copy(path, output, overwrite: true);
-            bool changed = PatchEngine.Apply(output, createBackup: false);
-            Console.WriteLine(changed ? "已生成补丁文件: " + output : "输入已是标准补丁版，已复制到: " + output);
+            PatchEngine.CreatePatchedOutput(path, output);
+            Console.WriteLine("已生成补丁文件: " + output);
             InspectAndPrint(output);
             return 0;
         }
@@ -177,6 +174,7 @@ internal static class Cli
         string state = i.State switch
         {
             IdmState.Original => "原版（可修补）",
+            IdmState.LegacyPatched => "旧版补丁（可升级）",
             IdmState.Patched => "已打补丁",
             IdmState.Missing => "文件不存在",
             _ => "不支持的文件"

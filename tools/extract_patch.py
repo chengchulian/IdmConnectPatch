@@ -11,11 +11,11 @@ import hashlib
 from pathlib import Path
 
 ORIGINAL_SHA256 = "FDF7E1E59FC6948549F89E9BA3FD3968716B4954B5560F0FBCEC5104836825B4"
-PATCHED_SHA256 = "20F5FB5AA6887672C6B70328C0006AF3C56B3848F5BDCAED3B68ECB4F31FB6FB"
+PATCHED_SHA256 = "0692C4CACA70848458953188386DFEC2B0FCB3458FAB21A5711902AD579DABCD"
 
 
 def contiguous_ranges(a: bytes, b: bytes) -> list[tuple[int, bytes, bytes]]:
-    if len(a) != len(b):
+    if len(a) > len(b):
         raise SystemExit(f"size mismatch: original={len(a)} patched={len(b)}")
     result = []
     i = 0
@@ -27,6 +27,8 @@ def contiguous_ranges(a: bytes, b: bytes) -> list[tuple[int, bytes, bytes]]:
         while i < len(a) and (a[i] != b[i] or (i + 1 < len(a) and a[i + 1] != b[i + 1])):
             i += 1
         result.append((start, a[start:i], b[start:i]))
+    if len(b) > len(a):
+        result.append((len(a), b"", b[len(a):]))
     return result
 
 
@@ -57,6 +59,7 @@ def main() -> None:
         f'    public const string OriginalSha256 = "{sha_a}";',
         f'    public const string PatchedSha256 = "{sha_b}";',
         "    public const int ExpectedLength = " + str(len(a)) + ";",
+        "    public const int PatchedLength = " + str(len(b)) + ";",
         "",
         "    public static readonly PatchSegment[] Segments =",
         "    [",
@@ -67,7 +70,7 @@ def main() -> None:
         )
     lines += ["    ];", "}", ""]
     Path(args.out).write_text("\n".join(lines), encoding="utf-8")
-    changed = sum(len(old) for _, old, _ in ranges)
+    changed = sum(max(len(old), len(new)) for _, old, new in ranges)
     print(f"segments={len(ranges)} changed_bytes={changed}")
     for off, old, new in ranges:
         print(f"  file+0x{off:06X} ({len(old)} bytes): {old.hex()} -> {new.hex()}")

@@ -9,6 +9,7 @@ internal enum IdmState
 {
     Missing,
     Original,
+    LegacyPatched,
     Patched,
     Unsupported
 }
@@ -20,7 +21,7 @@ internal sealed record IdmInspection(IdmState State, string Path, string Sha256,
 internal static class PatchEngine
 {
     public const string ProductName = "IdmConnectPatch";
-    public const string Version = "1.0.0";
+    public const string Version = "1.1.0";
     public const int HardMaxThreads = 256;
     public static readonly int[] Tiers = [32, 64, 128, 256];
     private const string SettingsSubKey = @"Software\DownloadManager";
@@ -64,8 +65,10 @@ internal static class PatchEngine
         string sha = ComputeSha256(data);
         if (data.Length == PatchData.ExpectedLength && sha == PatchData.OriginalSha256)
             return new IdmInspection(IdmState.Original, path, sha, data.Length, $"原版 IDM {PatchData.SupportedVersion}，可以应用修补。");
-        if (data.Length == PatchData.ExpectedLength && sha == PatchData.PatchedSha256)
-            return new IdmInspection(IdmState.Patched, path, sha, data.Length, "已打补丁：支持 32 / 64 / 128 / 256 档位。");
+        if (data.Length == PatchData.PatchedLength && sha == PatchData.PatchedSha256)
+            return new IdmInspection(IdmState.Patched, path, sha, data.Length, "已修补：可在 IDM 选项 → 连接中选择 64 / 128 / 256。");
+        if (data.Length == LegacyPatchData.ExpectedLength && sha == LegacyPatchData.PatchedSha256)
+            return new IdmInspection(IdmState.LegacyPatched, path, sha, data.Length, "已识别 v1.0.0 补丁，可升级为原生连接数选项版。");
         return new IdmInspection(IdmState.Unsupported, path, sha, data.Length,
             $"不是受支持的 IDM {PatchData.SupportedVersion} 原版或标准补丁版，已拒绝修改。");
     }
@@ -74,34 +77,86 @@ internal static class PatchEngine
     {
         var insp = Inspect(path);
         if (insp.State == IdmState.Patched) return false;
-        if (insp.State != IdmState.Original)
+        if (insp.State is not (IdmState.Original or IdmState.LegacyPatched))
             throw new InvalidOperationException(insp.Message);
 
-        byte[] original = File.ReadAllBytes(path);
-        ValidateSegments(original, usePatched: false);
-        byte[] patched = (byte[])original.Clone();
-        foreach (var seg in PatchData.Segments)
-            Buffer.BlockCopy(seg.Patched, 0, patched, seg.Offset, seg.Patched.Length);
-
-        string newSha = ComputeSha256(patched);
-        if (patched.Length != PatchData.ExpectedLength || newSha != PatchData.PatchedSha256)
-            throw new InvalidDataException("内部校验失败：生成的补丁文件哈希不匹配，未写入磁盘。");
+        byte[] original = GetOriginal(File.ReadAllBytes(path), insp.State);
+        byte[] patched = BuildPatched(original);
 
         if (createBackup)
         {
             string backup = path + BackupSuffix;
-            if (!File.Exists(backup))
-                File.WriteAllBytes(backup, original);
+            if (File.Exists(backup))
+            {
+                if (ComputeSha256(File.ReadAllBytes(backup)) != PatchData.OriginalSha256)
+                    throw new InvalidDataException("已有备份不是匹配的原版文件，请先移走该备份：" + backup);
+            }
+            else File.WriteAllBytes(backup, original);
         }
 
         WriteAtomic(path, patched);
         return true;
     }
 
+    private static byte[] BuildPatched(byte[] original)
+    {
+        ValidateSegments(original, PatchData.Segments, usePatched: false, PatchData.ExpectedLength);
+        byte[] patched = new byte[PatchData.PatchedLength];
+        original.CopyTo(patched, 0);
+        foreach (var seg in PatchData.Segments)
+            Buffer.BlockCopy(seg.Patched, 0, patched, seg.Offset, seg.Patched.Length);
+
+        string newSha = ComputeSha256(patched);
+        if (newSha != PatchData.PatchedSha256)
+            throw new InvalidDataException("内部校验失败：生成的补丁文件哈希不匹配，未写入磁盘。");
+
+        return patched;
+    }
+
+    public static void CreatePatchedOutput(string input, string output)
+    {
+        var inspection = Inspect(input);
+        if (inspection.State is not (IdmState.Original or IdmState.Patched or IdmState.LegacyPatched))
+            throw new InvalidOperationException(inspection.Message);
+        byte[] patched = BuildPatched(GetOriginal(File.ReadAllBytes(input), inspection.State));
+        string target = Path.GetFullPath(output);
+        if (string.Equals(Path.GetFullPath(input), target, StringComparison.OrdinalIgnoreCase))
+            throw new ArgumentException("离线输出路径必须与输入文件不同。");
+        Directory.CreateDirectory(Path.GetDirectoryName(target)!);
+        WriteAtomic(target, patched);
+    }
+
+    private static byte[] GetOriginal(byte[] current, IdmState state)
+    {
+        if (state == IdmState.Original)
+        {
+            if (ComputeSha256(current) != PatchData.OriginalSha256)
+                throw new InvalidDataException("输入文件在校验后发生变化，已停止。");
+            return current;
+        }
+        bool legacy = state == IdmState.LegacyPatched;
+        if (ComputeSha256(current) != (legacy ? LegacyPatchData.PatchedSha256 : PatchData.PatchedSha256))
+            throw new InvalidDataException("输入文件在校验后发生变化，已停止。");
+        var segments = legacy ? LegacyPatchData.Segments : PatchData.Segments;
+        ValidateSegments(current, segments, true, legacy ? LegacyPatchData.ExpectedLength : PatchData.PatchedLength);
+        byte[] original = new byte[PatchData.ExpectedLength];
+        Array.Copy(current, original, original.Length);
+        foreach (var seg in segments)
+            Buffer.BlockCopy(seg.Original, 0, original, seg.Offset, seg.Original.Length);
+        if (ComputeSha256(original) != PatchData.OriginalSha256)
+            throw new InvalidDataException("反向还原校验失败，未写入磁盘。");
+        return original;
+    }
+
     public static bool Restore(string path)
     {
         if (!File.Exists(path))
             throw new FileNotFoundException("找不到 IDMan.exe", path);
+
+        var inspection = Inspect(path);
+        if (inspection.State == IdmState.Original) return false;
+        if (inspection.State is not (IdmState.Patched or IdmState.LegacyPatched))
+            throw new InvalidOperationException(inspection.Message);
 
         string backup = path + BackupSuffix;
         byte[]? original = null;
@@ -114,18 +169,7 @@ internal static class PatchEngine
 
         if (original is null)
         {
-            var insp = Inspect(path);
-            if (insp.State == IdmState.Original) return false;
-            if (insp.State != IdmState.Patched)
-                throw new InvalidOperationException("当前文件既不是标准补丁版，也没有可用的原版备份：" + backup);
-
-            byte[] current = File.ReadAllBytes(path);
-            ValidateSegments(current, usePatched: true);
-            original = (byte[])current.Clone();
-            foreach (var seg in PatchData.Segments)
-                Buffer.BlockCopy(seg.Original, 0, original, seg.Offset, seg.Original.Length);
-            if (ComputeSha256(original) != PatchData.OriginalSha256)
-                throw new InvalidDataException("内部校验失败：还原后的文件哈希不匹配，未写入磁盘。");
+            original = GetOriginal(File.ReadAllBytes(path), inspection.State);
         }
 
         WriteAtomic(path, original);
@@ -134,11 +178,11 @@ internal static class PatchEngine
 
     public static bool HasBackup(string path) => File.Exists(path + BackupSuffix);
 
-    private static void ValidateSegments(byte[] data, bool usePatched)
+    private static void ValidateSegments(byte[] data, PatchSegment[] segments, bool usePatched, int length)
     {
-        if (data.Length != PatchData.ExpectedLength)
+        if (data.Length != length)
             throw new InvalidDataException("文件长度不符合目标版本。");
-        foreach (var seg in PatchData.Segments)
+        foreach (var seg in segments)
         {
             var expected = usePatched ? seg.Patched : seg.Original;
             if (seg.Offset < 0 || seg.Offset + expected.Length > data.Length ||

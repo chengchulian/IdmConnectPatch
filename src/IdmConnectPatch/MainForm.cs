@@ -8,7 +8,6 @@ internal sealed class MainForm : Form
 {
     private readonly string _idmPath;
     private Label _lblBadge = null!, _lblDetail = null!, _lblPath = null!, _lblCurrent = null!, _lblMessage = null!;
-    private ComboBox _comboThreads = null!;
     private CheckBox _chkRestart = null!;
     private Button _btnApply = null!, _btnRestore = null!, _btnLaunch = null!, _btnRefresh = null!, _btnRepo = null!;
 
@@ -52,24 +51,20 @@ internal sealed class MainForm : Form
         _lblPath = new Label { Location = new Point(24, 160), Size = new Size(630, 22), AutoEllipsis = true, ForeColor = C(100, 116, 139), Font = new Font("Consolas", 9f) };
         Controls.Add(_lblPath);
 
-        var group = new GroupBox { Text = " 线程档位配置 ", Location = new Point(24, 194), Size = new Size(632, 112), ForeColor = C(51, 65, 85) };
+        var group = new GroupBox { Text = " 在 IDM 中选择连接数 ", Location = new Point(24, 194), Size = new Size(632, 112), ForeColor = C(51, 65, 85) };
         Controls.Add(group);
         _lblCurrent = new Label { Location = new Point(16, 26), AutoSize = true, ForeColor = C(30, 64, 175), Font = new Font("Microsoft YaHei UI", 10f, FontStyle.Bold) };
         group.Controls.Add(_lblCurrent);
-        group.Controls.Add(new Label { Text = "最大连接数：", Location = new Point(16, 65), AutoSize = true });
-        _comboThreads = new ComboBox { DropDownStyle = ComboBoxStyle.DropDownList, Location = new Point(108, 60), Size = new Size(140, 30) };
-        foreach (int t in PatchEngine.Tiers) _comboThreads.Items.Add(t);
-        group.Controls.Add(_comboThreads);
         group.Controls.Add(new Label
         {
-            Text = "档位写入 HKCU\\Software\\DownloadManager\\MaxConnectionsNumber，重启 IDM 生效。",
-            Location = new Point(266, 64), Size = new Size(350, 24), ForeColor = C(100, 116, 139), Font = new Font("Microsoft YaHei UI", 8.5f)
+            Text = "一键修补后，打开 IDM 的“选项 → 连接 → 默认最大连接数”，\n即可选择 64、128、256。下载详情同步支持超过 32 条连接。",
+            Location = new Point(16, 58), Size = new Size(600, 44), ForeColor = C(100, 116, 139), Font = new Font("Microsoft YaHei UI", 9f)
         });
 
         _chkRestart = new CheckBox { Text = "应用后自动重启 IDM", Checked = true, Location = new Point(24, 314), AutoSize = true };
         Controls.Add(_chkRestart);
 
-        _btnApply = MakeButton("应用修补并设置档位", 24, 350, 186, 42, C(37, 99, 235), Color.White, true);
+        _btnApply = MakeButton("一键修补 / 升级", 24, 350, 186, 42, C(37, 99, 235), Color.White, true);
         _btnRestore = MakeButton("还原原版", 222, 350, 128, 42, C(226, 232, 240), C(30, 41, 59), false);
         _btnLaunch = MakeButton("启动 IDM", 362, 350, 116, 42, C(226, 232, 240), C(30, 41, 59), false);
         _btnRefresh = MakeButton("刷新", 490, 350, 72, 42, C(226, 232, 240), C(30, 41, 59), false);
@@ -121,7 +116,12 @@ internal sealed class MainForm : Form
             case IdmState.Patched:
                 _lblBadge.Text = "● 已打补丁 — 支持 32 / 64 / 128 / 256";
                 _lblBadge.ForeColor = C(4, 120, 87);
-                _lblDetail.Text = "连接池与初始化已扩展，可以在下方切换档位。";
+                _lblDetail.Text = "原生连接数选项和下载详情已修补，请在 IDM 中选择连接数。";
+                break;
+            case IdmState.LegacyPatched:
+                _lblBadge.Text = "● 旧版补丁 — 可升级";
+                _lblBadge.ForeColor = C(180, 83, 9);
+                _lblDetail.Text = "点击一键修补，升级连接数选项与下载详情修复。";
                 break;
             case IdmState.Missing:
                 _lblBadge.Text = "● 未找到 IDMan.exe";
@@ -136,11 +136,9 @@ internal sealed class MainForm : Form
         }
 
         int cur = PatchEngine.GetConfiguredThreads();
-        _lblCurrent.Text = cur >= 0 ? $"当前注册表档位：{cur} 线程" : "当前注册表档位：未设置（原版默认 32）";
-        int pick = PatchEngine.Tiers.Contains(cur) ? cur : (i.State == IdmState.Patched ? 256 : 32);
-        _comboThreads.SelectedItem = pick;
-        _btnApply.Enabled = i.State is IdmState.Original or IdmState.Patched;
-        _btnRestore.Enabled = i.State == IdmState.Patched || PatchEngine.HasBackup(_idmPath);
+        _lblCurrent.Text = cur >= 0 ? $"当前连接数：{cur}" : "当前连接数：使用 IDM 默认设置";
+        _btnApply.Enabled = i.State is IdmState.Original or IdmState.Patched or IdmState.LegacyPatched;
+        _btnRestore.Enabled = i.State is IdmState.Patched or IdmState.LegacyPatched;
         _btnLaunch.Enabled = i.State != IdmState.Missing;
     }
 
@@ -164,11 +162,10 @@ internal sealed class MainForm : Form
         try
         {
             var state = PatchEngine.Inspect(_idmPath);
-            if (state.State is not (IdmState.Original or IdmState.Patched))
+            if (state.State is not (IdmState.Original or IdmState.Patched or IdmState.LegacyPatched))
                 throw new InvalidOperationException(state.Message);
-            int tier = (int)_comboThreads.SelectedItem!;
 
-            if (state.State == IdmState.Original)
+            if (state.State != IdmState.Patched)
             {
                 if (IdmRunning())
                 {
@@ -178,20 +175,19 @@ internal sealed class MainForm : Form
                 }
                 PatchEngine.Apply(_idmPath);
             }
-            PatchEngine.SetConfiguredThreads(tier);
 
             if (_chkRestart.Checked)
             {
                 PatchEngine.RestartIdm(_idmPath);
-                SetMessage($"修补/档位已生效：{tier} 线程，IDM 已重启。");
+                SetMessage("修补完成，IDM 已重启；请在“选项 → 连接”选择连接数。");
             }
             else if (IdmRunning())
             {
-                SetMessage($"已写入 {tier} 线程；请完全退出 IDM 后重新启动。");
+                SetMessage("修补完成；请完全退出 IDM 后重新启动。");
             }
             else
             {
-                SetMessage($"修补/档位已写入：{tier} 线程；点击“启动 IDM”生效。");
+                SetMessage("修补完成；启动 IDM 后在“选项 → 连接”选择连接数。");
             }
             RefreshState();
         }
