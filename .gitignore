@@ -1,0 +1,14 @@
+# Local research binaries and logs (contain a local IDM copy; never commit)
+_research/
+artifacts/
+release/
+*.bak
+*.IdmConnectPatch.bak
+
+# Build output
+**/bin/
+**/obj/
+.vs/
+*.user
+*.tmp
+*.log
